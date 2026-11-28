@@ -189,6 +189,53 @@ This unloads the service and removes its LaunchAgent file. Source, binary,
 configuration, pause file, logs, and saved recovery state remain. Keep saved state
 to preserve the minimum interval. No uninstall command resets the device.
 
+## Updating an existing installation
+
+On each Mac, open Terminal in the existing checkout and stop the service before
+rebuilding. Use the same persistent Python interpreter used for installation:
+
+```sh
+cd ~/streamdeck-usb-reset
+launchctl bootout gui/$(id -u)/com.ruslan.streamdeck-watchdog
+git pull --ff-only
+python3 install.py --build-only
+python3 watchdog.py --check
+python3 install.py --install
+```
+
+Adjust the checkout path if necessary. Run each command only after the preceding
+one succeeds. If `bootout` reports that the service is not loaded, continue only
+after confirming no watchdog process is running. If Git reports local changes or
+diverging history, resolve them before building; do not discard local work.
+The build and installation preserve `config.json` and saved recovery state.
+Reinstalling the service loads the updated Python code and native helper.
+
+If `--check` rejects an old serial-only configuration, list the devices on that
+Mac and configure its exact model and serial before installing:
+
+```sh
+./neo-usb-reset --list
+python3 install.py --configure --product 0080 --serial YOUR_SERIAL
+python3 watchdog.py --check
+python3 install.py --install
+```
+
+Use `0080` for MK.2 or `009A` for Neo. Use the serial reported on that Mac, not
+one copied from another installation. Configuration disables optional resets
+after wake unless you also pass `--reset-after-wake`; ordinary updates preserve
+the existing setting.
+
+After installation, inspect the service and its recent log:
+
+```sh
+launchctl print gui/$(id -u)/com.ruslan.streamdeck-watchdog
+tail -n 20 watchdog.log
+```
+
+The service should be running and log `Watchdog ready`. Updating does not itself
+request a reset, but the resumed service can recover a pending or newly detected
+failure according to the configured guards and cooldown.
+
 ## Validation
 
 The MK.2 USB identity and app firmware report were checked read-only. Native
