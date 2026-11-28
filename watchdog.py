@@ -102,13 +102,12 @@ def boot_id():
 
 
 def anonymous_target(cfg, state):
-    # Only Neo recovery has been observed on hardware. Never guess another model.
-    if cfg['product'] != '009A' or not state.get('location'):
-        raise ValueError('No remembered Neo location for this boot')
-    found = [d for d in devices() if d.get('vendor') == '0FD9' and d.get('product') == '009A']
+    if cfg['product'] not in ('0080', '009A') or not state.get('location'):
+        raise ValueError('No remembered supported device location for this boot')
+    found = [d for d in devices() if d.get('vendor') == '0FD9' and d.get('product') == cfg['product']]
     matches = [d for d in found if d.get('serial') == '' and d.get('location') == state['location']]
     if len(matches) != 1 or any(d.get('serial') == cfg['serial'] for d in found):
-        raise ValueError('No unique anonymous Neo at the remembered location')
+        raise ValueError('No unique anonymous device of the configured model at the remembered location')
     return dict(matches[0], anonymous=True)
 
 
@@ -286,7 +285,7 @@ class Recovery:
         save(self.state)  # Persist the retry budget before a crash, timeout, or USB disconnect.
         log(f"Reset {self.cfg['product']}/{self.cfg['serial']}; reason={job['kind']}; attempt={job['attempts']}")
         try:
-            selector = ['--reset-location', '009A', current['location']] if current.get('anonymous') else [
+            selector = ['--reset-location', self.cfg['product'], current['location']] if current.get('anonymous') else [
                 '--reset', self.cfg['product'], self.cfg['serial']]
             result = subprocess.run([str(BASE / 'neo-usb-reset'), *selector, '--confirm-no-firmware-update'],
                                     capture_output=True, text=True, timeout=20)

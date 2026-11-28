@@ -232,16 +232,35 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn('failed_recovery', self.engine.state)
 
     def test_anonymous_selector_rejects_other_device_port_and_product(self):
-        cfg = dict(product='009A', serial='TEST')
-        state = dict(location='01122000')
-        wanted = dict(vendor='0FD9', product='009A', serial='', location='01122000', entry=11)
-        for found in [[dict(wanted, serial='OTHER')], [dict(wanted, location='01123000')],
-                      [dict(wanted, product='0080')], [wanted, wanted],
-                      [wanted, dict(wanted, serial='TEST')]]:
-            with patch.object(w, 'devices', return_value=found), self.assertRaises(ValueError):
-                w.anonymous_target(cfg, state)
+        for product, other in [('0080', '009A'), ('009A', '0080')]:
+            with self.subTest(product=product):
+                cfg = dict(product=product, serial='TEST')
+                state = dict(location='01122000')
+                wanted = dict(vendor='0FD9', product=product, serial='', location='01122000', entry=11)
+                for found in [[dict(wanted, serial='OTHER')], [dict(wanted, location='01123000')],
+                              [dict(wanted, product=other)], [wanted, wanted],
+                              [dict(wanted, vendor='OTHER')],
+                              [wanted, dict(wanted, serial='TEST')]]:
+                    with patch.object(w, 'devices', return_value=found), self.assertRaises(ValueError):
+                        w.anonymous_target(cfg, state)
+                with self.assertRaises(ValueError):
+                    w.anonymous_target(cfg, {})
         with self.assertRaises(ValueError):
-            w.anonymous_target(dict(cfg, product='0080'), state)
+            w.anonymous_target(dict(product='UNSUPPORTED', serial='TEST'), state)
+
+    def test_mk2_learns_port_and_recovers_anonymous_device_with_two_attempt_limit(self):
+        self.target.return_value = dict(entry=10, location='01122000')
+        self.tick(0)
+        self.assertEqual(self.engine.state['location'], '01122000')
+        self.target.side_effect = ValueError('serial disappeared')
+        anonymous = dict(vendor='0FD9', product='0080', serial='', location='01122000', entry=11)
+        with patch.object(w, 'devices', return_value=[anonymous]):
+            for offset in (10, 55, 610, 655, 1210):
+                self.tick(offset)
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args.args[0][1:4], ['--reset-location', '0080', '01122000'])
+        self.assertIsNone(self.engine.job)
+        self.assertIn('failed_recovery', self.engine.state)
 
     def test_pending_retry_survives_restart_and_aged_out_error(self):
         self.read.return_value = [self.line(-5, 'DeviceComm [TEST_MK2] Read FW version: FAILED')]

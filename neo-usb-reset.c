@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
     int reset = argc == 5 && strcmp(argv[1], "--reset") == 0 &&
         strcmp(argv[4], "--confirm-no-firmware-update") == 0;
     int by_location = argc == 5 && strcmp(argv[1], "--reset-location") == 0 &&
-        strcmp(argv[2], "009A") == 0 && strcmp(argv[4], "--confirm-no-firmware-update") == 0;
+        strcmp(argv[4], "--confirm-no-firmware-update") == 0;
     unsigned long location = 0;
     if (by_location) {
         char *end;
@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
                   selected && strcmp(argv[2], "009A") == 0 ? 0x009a : -1;
     if ((selected && (product == -1 || !argv[3][0])) ||
         (!selected && !(argc == 2 && strcmp(argv[1], "--list") == 0))) {
-        fprintf(stderr, "Usage: %s --list | --watch-wake | --access-check 0080|009A SERIAL | --reset 0080|009A SERIAL --confirm-no-firmware-update | --reset-location 009A HEX --confirm-no-firmware-update\n", argv[0]);
+        fprintf(stderr, "Usage: %s --list | --watch-wake | --access-check 0080|009A SERIAL | --reset 0080|009A SERIAL --confirm-no-firmware-update | --reset-location 0080|009A HEX --confirm-no-firmware-update\n", argv[0]);
         return 2;
     }
     io_iterator_t iterator = 0;

@@ -2,7 +2,7 @@
 
 Recover one Stream Deck MK.2 (`0FD9:0080`) or Neo (`0FD9:009A`) by USB
 re-enumeration. The utility selects exactly one device by vendor, product, and
-serial. A guarded Neo-only fallback can recover a device whose serial disappeared.
+serial. A guarded fallback for either model can recover a device whose serial disappeared.
 It does not reset hubs, cycle hub power, change profiles, or write firmware.
 It does not quit or restart the Stream Deck app.
 
@@ -48,11 +48,11 @@ firmware query, or a missing key event, as proof of health or failure.
 
 By default, automatic recovery requires an explicit HID error for the exact
 serial in the last 30 minutes. A later app connection clears that error.
-A Neo whose serial disappears at its previously learned USB port also starts
+A configured MK.2 or Neo whose serial disappears at its previously learned USB port also starts
 recovery. The port is learned only from the configured serial in the current
 boot, and discarded after reboot or a product/serial change. This fallback
-requires exactly one anonymous Neo at that port; an identifiable replacement,
-another port, or an MK.2 is never selected by this fallback.
+requires exactly one anonymous device of the configured model at that port;
+an identifiable replacement, another port, or another model is never selected.
 Disconnect/reconnect events alone do not cause a reset. Silent freezes will
 usually be missed in this mode.
 
@@ -74,13 +74,14 @@ at least 30 seconds after wake, and after daemon start, before a reset. It check
 the app log every five seconds. Repeated wake notifications extend the delay;
 a sleep notification cancels pending work until the next wake.
 
-Each recovery has at most two reset attempts for MK.2 or three for Neo. All attempts, including manual
-attempts and timeouts, have a minimum interval of 600 seconds. The attempt time
-is saved before USB access. Each app error is consumed once. Pending verification and the consumed retry budget survive daemon restarts
+Each recovery has at most two reset attempts for MK.2 or three for Neo. All
+attempts, including manual attempts and timeouts, have a minimum interval of 600 seconds. The attempt time
+is saved before USB access. Each app error is consumed once. Pending verification
+and the consumed retry budget survive daemon restarts
 within the same boot, even if the original app error ages out of the log.
 Additional app errors do not replenish an active recovery budget.
 After the attempt limit, further app errors cannot start another recovery until
-the app logs a fresh connection. This block survives daemon restarts. An explicit
+the app logs a fresh connection. This block survives daemon restarts within the same boot and configuration. An explicit
 manual command or a new wake with reset-after-wake enabled can start another
 recovery, subject to the same minimum interval.
 Clock changes within a running daemon cannot shorten the minimum interval.
@@ -94,7 +95,8 @@ entry and a fresh app connection for the serial. These signals confirm a USB/app
 reconnection only. Test the buttons and display yourself. Missing app logs,
 missing signals, or USB access failures are reported. No app restart is forced.
 Manual recovery performs one attempt and returns a nonzero status if the
-reconnection is not confirmed. Automatic recovery can retry after ten minutes, within the per-model limit.
+reconnection is not confirmed. Automatic recovery can retry after ten minutes,
+within the per-model limit.
 A delayed USB/app reconnection cancels a pending retry. A later disconnect
 invalidates an earlier app connection report.
 
@@ -150,8 +152,8 @@ interval, and try again. With the app closed, its reconnection check cannot pass
 until you reopen it. Do not run as root to bypass an access error.
 
 `neo-usb-reset --reset PRODUCT SERIAL --confirm-no-firmware-update` is the low-level
-backend. `--reset-location 009A HEX --confirm-no-firmware-update` is the
-Neo-only backend fallback: it requires an empty serial and an exact USB location.
+backend. `--reset-location PRODUCT HEX --confirm-no-firmware-update` is the
+fallback for either supported product: it requires an empty serial and an exact USB location.
 These commands check the USB selector, but do not apply Python pause, log, lock, or
 interval guards. Use the Python command for normal operation.
 
@@ -206,17 +208,23 @@ they do not reset hardware or put the Mac to sleep.
 On a physical Neo, a scheduled reset returned USB success but the device stayed
 unavailable with no USB serial. An additional manual reset at its known USB port
 restored the configured serial and app connection; the user confirmed operation.
-The new automatic fallback and restart persistence are covered by simulated tests;
-a future automatic recovery with this version remains to be observed.
+On 2026-11-28, the updated Neo daemon detected fresh HID errors, reset the device,
+and confirmed a new USB registry entry and fresh app connection. The background
+service installation and startup were also checked. These signals confirm
+USB/app reconnection; the buttons and display were not independently checked
+for that automatic attempt. The new anonymous-device fallback, retry limits,
+and restart persistence are covered by simulated tests for both models.
+The anonymous-device fallback has not been physically tested on MK.2.
 
 The following checks still need an approved physical test:
 
 - Delivery of sleep/wake notifications during a real Mac sleep cycle.
 - USB readiness and the 30-second delay with this dock/cable setup.
 - Recovery of a real MK.2 freeze, including buttons, display, and profile actions.
-- The app reconnection signals and retry behavior during a real failed recovery.
-- LaunchAgent installation, login behavior, pause, restart, and uninstall.
-- Neo hardware behavior after these changes; Neo support is retained but not retested.
+- Automatic location-based fallback and the full retry sequence during a real failed recovery.
+- MK.2 recovery after the USB serial disappears.
+- Login behavior, pause, restart, and uninstall of the current service.
+- Neo buttons, display, and profile actions after the automatic recovery.
 
 References: [Elgato MK.2 device protocol](https://docs.elgato.com/streamdeck/hid/stream-deck-classic/),
 [Elgato shared HID commands](https://docs.elgato.com/streamdeck/hid/general/),
