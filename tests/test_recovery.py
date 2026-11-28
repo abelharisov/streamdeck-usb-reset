@@ -247,6 +247,7 @@ class RecoveryTests(unittest.TestCase):
         self.read.return_value = [self.line(-5, 'DeviceComm [TEST_MK2] Read FW version: FAILED')]
         self.tick(0)
         self.engine = w.Recovery(self.cfg, self.engine.state)
+        self.assertNotIn('due_mono', self.engine.job)
         self.read.return_value = []
         self.tick(45)
         self.tick(600)

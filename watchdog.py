@@ -126,7 +126,11 @@ class Recovery:
             for key in ('location', 'recovery', 'failed_recovery', 'handled_failure'):
                 state.pop(key, None)
             state['identity'] = identity
-        self.job = state.get('recovery')
+        self.job = dict(state['recovery']) if state.get('recovery') else None
+        if self.job:
+            # Python 3.9 on macOS uses a process-relative monotonic origin.
+            # Persisted deadlines use wall time; local monotonic guards start afresh.
+            self.job.pop('due_mono', None)
         self.last_mono = None
         self.confirmed = False
 
