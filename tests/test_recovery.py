@@ -15,8 +15,9 @@ class RecoveryTests(unittest.TestCase):
                         patch.object(w, 'save'), patch.object(w, 'log'),
                         patch.object(w, 'target', return_value={'entry': 10}),
                         patch.object(w.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')),
-                        patch.object(w.Path, 'exists', return_value=False)]
-        self.read, self.save, self.log, self.target, self.run, self.exists = [p.start() for p in self.patches]
+                        patch.object(w.Path, 'exists', return_value=False),
+                        patch.object(w, 'boot_id', return_value='TEST_BOOT')]
+        self.read, self.save, self.log, self.target, self.run, self.exists, self.boot = [p.start() for p in self.patches]
         self.addCleanup(lambda: [p.stop() for p in reversed(self.patches)])
         self.cfg = dict(product='0080', serial='TEST_MK2', reset_after_wake=True)
         self.engine = w.Recovery(self.cfg, {})
@@ -206,6 +207,77 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn('--daemon', definition['ProgramArguments'])
         self.assertTrue(definition['KeepAlive'])
         self.assertNotIn('StartInterval', definition)
+
+    def test_neo_learns_port_and_recovers_anonymous_device(self):
+        self.cfg['product'] = '009A'
+        self.target.return_value = dict(entry=10, location='01122000')
+        self.tick(0)
+        self.assertEqual(self.engine.state['location'], '01122000')
+        self.target.side_effect = ValueError('serial disappeared')
+        anonymous = dict(vendor='0FD9', product='009A', serial='', location='01122000', entry=11)
+        with patch.object(w, 'devices', return_value=[anonymous]):
+            self.tick(10)
+        self.assertEqual(self.run.call_args.args[0][1:4], ['--reset-location', '009A', '01122000'])
+
+    def test_neo_anonymous_recovery_stops_after_three_attempts(self):
+        self.cfg['product'] = '009A'
+        self.engine.state['location'] = '01122000'
+        self.target.side_effect = ValueError('serial disappeared')
+        anonymous = dict(vendor='0FD9', product='009A', serial='', location='01122000', entry=11)
+        with patch.object(w, 'devices', return_value=[anonymous]):
+            for offset in (0, 45, 600, 645, 1200, 1245, 1800):
+                self.tick(offset)
+        self.assertEqual(self.run.call_count, 3)
+        self.assertIsNone(self.engine.job)
+        self.assertIn('failed_recovery', self.engine.state)
+
+    def test_anonymous_selector_rejects_other_device_port_and_product(self):
+        cfg = dict(product='009A', serial='TEST')
+        state = dict(location='01122000')
+        wanted = dict(vendor='0FD9', product='009A', serial='', location='01122000', entry=11)
+        for found in [[dict(wanted, serial='OTHER')], [dict(wanted, location='01123000')],
+                      [dict(wanted, product='0080')], [wanted, wanted],
+                      [wanted, dict(wanted, serial='TEST')]]:
+            with patch.object(w, 'devices', return_value=found), self.assertRaises(ValueError):
+                w.anonymous_target(cfg, state)
+        with self.assertRaises(ValueError):
+            w.anonymous_target(dict(cfg, product='0080'), state)
+
+    def test_pending_retry_survives_restart_and_aged_out_error(self):
+        self.read.return_value = [self.line(-5, 'DeviceComm [TEST_MK2] Read FW version: FAILED')]
+        self.tick(0)
+        self.engine = w.Recovery(self.cfg, self.engine.state)
+        self.read.return_value = []
+        self.tick(45)
+        self.tick(600)
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_new_boot_or_serial_discards_remembered_port_and_pending_retry(self):
+        for change in ('boot', 'serial'):
+            cfg = dict(self.cfg)
+            state = dict(identity=['0080', 'TEST_MK2', 'TEST_BOOT'], location='01122000',
+                         recovery=dict(kind='error', due=0, attempts=1, phase='ready'))
+            self.boot.return_value = 'NEW_BOOT' if change == 'boot' else 'TEST_BOOT'
+            if change == 'serial':
+                cfg['serial'] = 'OTHER'
+            engine = w.Recovery(cfg, state)
+            self.assertNotIn('location', state)
+            self.assertIsNone(engine.job)
+
+    def test_delayed_connection_cancels_retry(self):
+        self.wake_reset()
+        self.tick(75)
+        self.target.return_value = {'entry': 11}
+        self.read.return_value = [self.line(100, 'device status changed [TEST_MK2]: connected')]
+        self.tick(630)
+        self.assertEqual(self.run.call_count, 1)
+        self.assertTrue(self.engine.confirmed)
+        self.assertIsNone(self.engine.job)
+
+    def test_later_disconnect_invalidates_old_connection(self):
+        lines = [self.line(0, 'device status changed [TEST_MK2]: connected'),
+                 self.line(1, 'device status changed [TEST_MK2]: disconnected')]
+        self.assertEqual(w.connection_time(lines, self.now + 2, 'TEST_MK2'), 0)
 
 
 class TargetTests(unittest.TestCase):

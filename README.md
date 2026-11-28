@@ -2,7 +2,8 @@
 
 Recover one Stream Deck MK.2 (`0FD9:0080`) or Neo (`0FD9:009A`) by USB
 re-enumeration. The utility selects exactly one device by vendor, product, and
-serial. It does not reset hubs, cycle hub power, change profiles, or write firmware.
+serial. A guarded Neo-only fallback can recover a device whose serial disappeared.
+It does not reset hubs, cycle hub power, change profiles, or write firmware.
 It does not quit or restart the Stream Deck app.
 
 ## Build and confirm the device
@@ -47,6 +48,11 @@ firmware query, or a missing key event, as proof of health or failure.
 
 By default, automatic recovery requires an explicit HID error for the exact
 serial in the last 30 minutes. A later app connection clears that error.
+A Neo whose serial disappears at its previously learned USB port also starts
+recovery. The port is learned only from the configured serial in the current
+boot, and discarded after reboot or a product/serial change. This fallback
+requires exactly one anonymous Neo at that port; an identifiable replacement,
+another port, or an MK.2 is never selected by this fallback.
 Disconnect/reconnect events alone do not cause a reset. Silent freezes will
 usually be missed in this mode.
 
@@ -68,10 +74,11 @@ at least 30 seconds after wake, and after daemon start, before a reset. It check
 the app log every five seconds. Repeated wake notifications extend the delay;
 a sleep notification cancels pending work until the next wake.
 
-Each recovery has at most two reset attempts. All attempts, including manual
+Each recovery has at most two reset attempts for MK.2 or three for Neo. All attempts, including manual
 attempts and timeouts, have a minimum interval of 600 seconds. The attempt time
-is saved before USB access. Each app error is consumed once. A daemon restart
-cancels pending retries; it does not repeat an already consumed app error.
+is saved before USB access. Each app error is consumed once. Pending verification and the consumed retry budget survive daemon restarts
+within the same boot, even if the original app error ages out of the log.
+Additional app errors do not replenish an active recovery budget.
 After the attempt limit, further app errors cannot start another recovery until
 the app logs a fresh connection. This block survives daemon restarts. An explicit
 manual command or a new wake with reset-after-wake enabled can start another
@@ -80,13 +87,16 @@ Clock changes within a running daemon cannot shorten the minimum interval.
 Across restarts the saved interval uses wall time; keep the Mac clock correct.
 
 Before each attempt, the utility checks the exact USB identity again. An absent
-or ambiguous device cancels recovery. It never selects a hub or another model.
+or ambiguous device prevents a reset. Once an attempt has started, recovery
+remains pending if the device disappears. It never selects a hub or another model.
 After an attempt, it waits 45 seconds and checks for both a new USB registry
 entry and a fresh app connection for the serial. These signals confirm a USB/app
 reconnection only. Test the buttons and display yourself. Missing app logs,
 missing signals, or USB access failures are reported. No app restart is forced.
 Manual recovery performs one attempt and returns a nonzero status if the
-reconnection is not confirmed. Automatic recovery can retry once after ten minutes.
+reconnection is not confirmed. Automatic recovery can retry after ten minutes, within the per-model limit.
+A delayed USB/app reconnection cancels a pending retry. A later disconnect
+invalidates an earlier app connection report.
 
 ## Firmware updates and pause
 
@@ -140,7 +150,9 @@ interval, and try again. With the app closed, its reconnection check cannot pass
 until you reopen it. Do not run as root to bypass an access error.
 
 `neo-usb-reset --reset PRODUCT SERIAL --confirm-no-firmware-update` is the low-level
-backend. It checks VID/PID/serial, but does not apply Python pause, log, lock, or
+backend. `--reset-location 009A HEX --confirm-no-firmware-update` is the
+Neo-only backend fallback: it requires an empty serial and an exact USB location.
+These commands check the USB selector, but do not apply Python pause, log, lock, or
 interval guards. Use the Python command for normal operation.
 
 ## Optional background service
@@ -190,6 +202,12 @@ from an actual freeze remains unverified. The native
 helper builds with `-Wall -Wextra -Werror`. Unit tests use simulated wake events,
 USB responses, failures, timeouts, pauses, firmware blocks, and app log entries;
 they do not reset hardware or put the Mac to sleep.
+
+On a physical Neo, a scheduled reset returned USB success but the device stayed
+unavailable with no USB serial. An additional manual reset at its known USB port
+restored the configured serial and app connection; the user confirmed operation.
+The new automatic fallback and restart persistence are covered by simulated tests;
+a future automatic recovery with this version remains to be observed.
 
 The following checks still need an approved physical test:
 

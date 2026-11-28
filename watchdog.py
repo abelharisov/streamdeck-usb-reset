@@ -52,9 +52,10 @@ def firmware_update(lines, acknowledged=0):
 
 
 def connection_time(lines, now, serial):
-    return max((stamp(line) for line in lines if mentions(line, serial)
-                and 'device status changed' in line and re.search(r': connected\s*$', line)
-                and 0 < stamp(line) <= now + 5), default=0)
+    reports = [line for line in lines if mentions(line, serial)
+               and 'device status changed' in line and 0 < stamp(line) <= now + 5]
+    latest = max(reports, key=stamp, default='')
+    return stamp(latest) if re.search(r': connected\s*$', latest) else 0
 
 
 def failure_time(lines, now, serial, acknowledged=0):
@@ -95,6 +96,22 @@ def target(cfg):
     return matches[0]
 
 
+def boot_id():
+    return subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'],
+                          capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+
+
+def anonymous_target(cfg, state):
+    # Only Neo recovery has been observed on hardware. Never guess another model.
+    if cfg['product'] != '009A' or not state.get('location'):
+        raise ValueError('No remembered Neo location for this boot')
+    found = [d for d in devices() if d.get('vendor') == '0FD9' and d.get('product') == '009A']
+    matches = [d for d in found if d.get('serial') == '' and d.get('location') == state['location']]
+    if len(matches) != 1 or any(d.get('serial') == cfg['serial'] for d in found):
+        raise ValueError('No unique anonymous Neo at the remembered location')
+    return dict(matches[0], anonymous=True)
+
+
 def save(state):
     temporary = STATE.with_suffix('.tmp')
     temporary.write_text(json.dumps(state, indent=2) + '\n')
@@ -104,7 +121,12 @@ def save(state):
 class Recovery:
     def __init__(self, cfg, state):
         self.cfg, self.state = cfg, state
-        self.job = None
+        identity = [cfg['product'], cfg['serial'], boot_id()]
+        if state.get('identity') != identity:
+            for key in ('location', 'recovery', 'failed_recovery', 'handled_failure'):
+                state.pop(key, None)
+            state['identity'] = identity
+        self.job = state.get('recovery')
         self.last_mono = None
         self.confirmed = False
 
@@ -134,6 +156,18 @@ class Recovery:
         return None
 
     def tick(self, now, mono):
+        before = json.dumps(self.state, sort_keys=True)
+        try:
+            self._tick(now, mono)
+        finally:
+            if self.job:
+                self.state['recovery'] = self.job
+            else:
+                self.state.pop('recovery', None)
+            if json.dumps(self.state, sort_keys=True) != before:
+                save(self.state)
+
+    def _tick(self, now, mono):
         try:
             lines = read_log()
         except OSError as error:
@@ -147,15 +181,26 @@ class Recovery:
             self.job = None
             return
         failure = failure_time(lines, now, self.cfg['serial'], self.state.get('firmware_ack', 0))
+        anonymous = None
+        try:
+            current = target(self.cfg)
+            if current.get('location'):
+                self.state['location'] = current['location']
+        except (OSError, ValueError, subprocess.SubprocessError):
+            try:
+                anonymous = anonymous_target(self.cfg, self.state)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         if (self.state.get('failed_recovery') and
                 connection_time(lines, now, self.cfg['serial']) > self.state['failed_recovery']):
             self.state.pop('failed_recovery')
             save(self.state)
         if (not self.job and not self.state.get('failed_recovery') and
-                failure > self.state.get('handled_failure', 0)):
+                (failure > self.state.get('handled_failure', 0) or anonymous)):
             self.state['handled_failure'] = failure
             save(self.state)
-            self.job = dict(kind='error', due=now, attempts=0, phase='ready', failure=failure)
+            self.job = dict(kind='anonymous' if anonymous else 'error', due=now,
+                            attempts=0, phase='ready', failure=failure)
         job = self.job
         if not job or now < job['due'] or mono < job.get('due_mono', 0):
             return
@@ -174,33 +219,51 @@ class Recovery:
                 save(self.state)
                 log('USB device returned and app logged a fresh connection. Check buttons and display manually.')
                 self.job = None
-            elif job['attempts'] >= job.get('limit', MAX_ATTEMPTS):
+            elif job['attempts'] >= job.get('limit', 3 if self.cfg['product'] == '009A' else MAX_ATTEMPTS):
                 self.state['failed_recovery'] = now
                 save(self.state)
                 log('Recovery not confirmed; attempt limit reached. App error recovery is blocked until a fresh connection. Check the cable and app manually.')
                 self.job = None
             else:
-                log('Recovery not confirmed; one retry remains after the minimum interval')
+                log('Recovery not confirmed; retry remains after the minimum interval')
                 job.update(phase='ready', due=job['started'] + COOLDOWN)
             return
         if job['kind'] == 'wake' and not self.cfg.get('reset_after_wake', False):
             log('Wake check complete; freeze state is unknown. Optional reset after wake is disabled.')
             self.job = None
             return
-        if job['kind'] == 'error' and not failure:
+        if job['kind'] == 'error' and not failure and not job['attempts']:
             log('App error cleared before reset; recovery cancelled')
             self.job = None
             return
+        # A slow reconnection after the verification window must not cause another reset.
+        if job['attempts'] and connection_time(lines, now, self.cfg['serial']) > max(job['started'], failure):
+            try:
+                current = target(self.cfg)
+                if current['entry'] != job['entry']:
+                    self.confirmed = True
+                    self.state.pop('failed_recovery', None)
+                    self.job = None
+                    log('Delayed USB and app reconnection confirmed; retry cancelled')
+                    return
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         # Wall time protects across process restarts; monotonic time also protects
         # against a forward clock correction within this process.
         if (now - self.state.get('last_attempt', 0) < COOLDOWN or
                 (self.last_mono is not None and mono - self.last_mono < COOLDOWN)):
             return
         try:
-            current = target(self.cfg)
+            try:
+                current = target(self.cfg)
+            except ValueError:
+                current = anonymous_target(self.cfg, self.state)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             log(f'No reset: {error}')
-            self.job = None  # An absent or ambiguous target is not a reason to reset anything.
+            if job['attempts']:
+                job['due'] = now + COOLDOWN
+            else:
+                self.job = None  # An absent or ambiguous target is not a reason to reset anything.
             return
         # Recheck the guard immediately before every attempt, including retries.
         try:
@@ -212,14 +275,16 @@ class Recovery:
             self.job = None
             return
         self.state['last_attempt'] = now
-        save(self.state)  # A crash or timeout must not bypass the minimum interval.
         self.last_mono = mono
         job.update(attempts=job['attempts'] + 1, phase='verify',
                    started=now, entry=current['entry'], due=now + VERIFY_DELAY, due_mono=mono + VERIFY_DELAY)
+        self.state['recovery'] = job
+        save(self.state)  # Persist the retry budget before a crash, timeout, or USB disconnect.
         log(f"Reset {self.cfg['product']}/{self.cfg['serial']}; reason={job['kind']}; attempt={job['attempts']}")
         try:
-            result = subprocess.run([str(BASE / 'neo-usb-reset'), '--reset', self.cfg['product'],
-                                     self.cfg['serial'], '--confirm-no-firmware-update'],
+            selector = ['--reset-location', '009A', current['location']] if current.get('anonymous') else [
+                '--reset', self.cfg['product'], self.cfg['serial']]
+            result = subprocess.run([str(BASE / 'neo-usb-reset'), *selector, '--confirm-no-firmware-update'],
                                     capture_output=True, text=True, timeout=20)
             log(f'USB reset exit={result.returncode}: {(result.stdout + result.stderr).strip()}')
         except (OSError, subprocess.SubprocessError) as error:

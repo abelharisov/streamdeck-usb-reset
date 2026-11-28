@@ -56,13 +56,21 @@ int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--watch-wake") == 0) return watch_wake();
     int reset = argc == 5 && strcmp(argv[1], "--reset") == 0 &&
         strcmp(argv[4], "--confirm-no-firmware-update") == 0;
+    int by_location = argc == 5 && strcmp(argv[1], "--reset-location") == 0 &&
+        strcmp(argv[2], "009A") == 0 && strcmp(argv[4], "--confirm-no-firmware-update") == 0;
+    unsigned long location = 0;
+    if (by_location) {
+        char *end;
+        location = strtoul(argv[3], &end, 16);
+        if (!argv[3][0] || *end || !location || location > 0xffffffffUL) return 2;
+    }
     int access_check = argc == 4 && strcmp(argv[1], "--access-check") == 0;
-    int selected = reset || access_check;
+    int selected = reset || by_location || access_check;
     int product = selected && strcmp(argv[2], "0080") == 0 ? 0x0080 :
                   selected && strcmp(argv[2], "009A") == 0 ? 0x009a : -1;
     if ((selected && (product == -1 || !argv[3][0])) ||
         (!selected && !(argc == 2 && strcmp(argv[1], "--list") == 0))) {
-        fprintf(stderr, "Usage: %s --list | --watch-wake | --access-check 0080|009A SERIAL | --reset 0080|009A SERIAL --confirm-no-firmware-update\n", argv[0]);
+        fprintf(stderr, "Usage: %s --list | --watch-wake | --access-check 0080|009A SERIAL | --reset 0080|009A SERIAL --confirm-no-firmware-update | --reset-location 009A HEX --confirm-no-firmware-update\n", argv[0]);
         return 2;
     }
     io_iterator_t iterator = 0;
@@ -89,7 +97,10 @@ int main(int argc, char **argv) {
                 printf(",\"location\":\"%08x\",\"entry\":%llu}\n",
                     number(service, CFSTR("locationID")), (unsigned long long)entry);
             }
-            if (selected && pid == product && serial[0] && strcmp(serial, argv[3]) == 0) {
+            if (selected && pid == product &&
+                ((by_location && !serial[0] &&
+                  (unsigned int)number(service, CFSTR("locationID")) == location) ||
+                 (!by_location && serial[0] && strcmp(serial, argv[3]) == 0))) {
                 matches++;
                 if (!target) { target = service; IOObjectRetain(target); }
             }
@@ -99,7 +110,7 @@ int main(int argc, char **argv) {
     IOObjectRelease(iterator);
     if (!selected) return 0;
     if (matches != 1) {
-        fprintf(stderr, "Expected exactly one device with requested VID/PID/serial; found %d. No reset performed.\n", matches);
+        fprintf(stderr, "Expected exactly one device matching the recovery selector; found %d. No reset performed.\n", matches);
         if (target) IOObjectRelease(target);
         return 1;
     }
